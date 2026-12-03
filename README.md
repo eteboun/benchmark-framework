@@ -4,7 +4,7 @@ A small Python library for grouping benchmark runs into experiments, validating 
 
 ## Installation
 
-Requires Python 3.13 or later. Run these commands from the repository root in PowerShell.
+Requires Python 3.12 or later. Run these commands from the repository root in PowerShell.
 
 ```powershell
 python -m venv .venv
