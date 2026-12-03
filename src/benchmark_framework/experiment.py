@@ -1,5 +1,6 @@
 import json
 import re
+from shutil import copyfile
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import MISSING, asdict, dataclass, fields, is_dataclass
@@ -364,6 +365,29 @@ class Experiment:
     def add_benchmark(self, run: BenchmarkRun) -> Path:
         """Validate and publish a completed run, returning its directory."""
         return self._publish_benchmark(run, in_progress=False)
+
+    def add_artifact_file(self, source: str | Path) -> Path:
+        """Copy a file into this experiment's artifacts directory."""
+        self._validate_experiment_folder(self.folder_path)
+        source_path = Path(source)
+        if not source_path.is_file():
+            raise FileNotFoundError(
+                f"Artifact source is not a file: {source_path}"
+            )
+
+        destination = self.folder_path / "artifacts" / source_path.name
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(
+                f"Artifact already exists at {destination}"
+            )
+
+        destination.parent.mkdir(exist_ok=True)
+        with _staging_dir(destination.parent) as directory:
+            staged = directory / destination.name
+            copyfile(source_path, staged)
+            staged.rename(destination)
+
+        return destination
 
     def start_benchmark(
             self,
