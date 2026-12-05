@@ -158,10 +158,13 @@ class LoraSweepTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No measurements"):
             experiment.finish_benchmark(run_id)
         experiment.update_benchmark(run_id, BenchmarkResult(records=[{"eval_loss": 1.42}]))
+        journal_path = run_dir / "records.jsonl"
+        with journal_path.open("ab") as journal:
+            journal.write(b'{"eval_loss":')
         experiment.update_benchmark(run_id, BenchmarkResult(records=[{"eval_loss": 1.39}]))
-        checkpoint = json.loads(result_path.read_text(encoding="utf-8"))
-        self.assertEqual(checkpoint["records"], [{"eval_loss": 1.42}, {"eval_loss": 1.39}])
-        self.assertEqual(checkpoint["tables"], [])
+        checkpoint = [json.loads(line) for line in journal_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(checkpoint, [{"eval_loss": 1.42}, {"eval_loss": 1.39}])
+        self.assertEqual(result_path.read_bytes(), initial)
         self.assertFalse((run_dir / "report.html").exists())
         metrics = {"Eval loss": lambda result: result["records"][0]["eval_loss"]}
         with self.assertRaisesRegex(ValueError, "No saved benchmarks"):
@@ -173,7 +176,8 @@ class LoraSweepTest(unittest.TestCase):
         self.assertEqual(experiment.finish_benchmark(run_id, tables=[table]), run_dir)
         final_result = json.loads(result_path.read_text(encoding="utf-8"))
         self.assertEqual(final_result["tables"], [asdict(table)])
-        self.assertEqual(final_result["records"], checkpoint["records"])
+        self.assertEqual(final_result["records"], checkpoint)
+        self.assertFalse(journal_path.exists())
         self.assertEqual((run_dir / "report.html").read_text(encoding="utf-8"), "<p>checkpoint: 1.42</p>")
         summary = experiment.write_report(metrics=metrics).read_text(encoding="utf-8")
         self.assertIn(f"benchmarks/{run_id}/report.html", summary)

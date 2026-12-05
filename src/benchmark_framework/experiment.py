@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import UnionType
 from typing import Annotated, Any, Literal, TypeAliasType, Union, get_args, get_origin, get_type_hints
+from urllib.parse import unquote
 from uuid import uuid4
 
 from jsonschema import Draft202012Validator, ValidationError
@@ -17,6 +18,7 @@ from .reporting import render_experiment_report
 
 _RUN_METADATA_FIELDS = ("schema_version", "run_id")
 _IN_PROGRESS = ".in-progress"
+_RECORDS_JOURNAL = "records.jsonl"
 _RUN_ID_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*_[0-9]{8}-[0-9]{6}-[0-9]{6}Z")
 
 
@@ -62,6 +64,75 @@ def _encode_run_document(payload: dict, run_id: str) -> str:
         indent=2,
         allow_nan=False
     ) + "\n"
+
+
+def _resolve_local_schema(schema: dict, node: dict) -> dict:
+    visited = set()
+    while "$ref" in node:
+        reference = node["$ref"]
+        if not reference.startswith("#/") or reference in visited:
+            raise ValueError(f"Unsupported record schema reference: {reference}")
+
+        visited.add(reference)
+        node = schema
+        for part in unquote(reference[2:]).split("/"):
+            node = node[part.replace("~1", "/").replace("~0", "~")]
+    return node
+
+
+def _encode_records(records: list, schema: dict) -> bytes:
+    if not records:
+        return b""
+    root = _resolve_local_schema(schema, schema)
+    records_property = root.get("properties", {}).get("records")
+    if not isinstance(records_property, dict):
+        raise ValueError("The result contract must define a records array with an items schema")
+    records_schema = _resolve_local_schema(schema, records_property)
+    if "items" not in records_schema:
+        raise ValueError("The result contract must define a records array with an items schema")
+    validator = Draft202012Validator(schema).evolve(schema=records_schema["items"])
+    lines = []
+    for index, record in enumerate(records):
+        try:
+            encoded = json.dumps(record, ensure_ascii=False, allow_nan=False)
+            document = json.loads(encoded)
+            if not isinstance(document, dict):
+                raise ValueError("Expected a JSON object")
+            validator.validate(document)
+        except ValidationError as error:
+            field_path = error.json_path.removeprefix("$")
+            raise ValueError(f"Invalid records[{index}]{field_path}: {error.message}") from error
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"Invalid records[{index}]: {error}") from error
+        lines.append(encoded + "\n")
+    return "".join(lines).encode("utf-8")
+
+
+def _append_records(path: Path, encoded: bytes) -> None:
+    if not encoded:
+        return
+    with path.open("a+b") as journal:
+        end = journal.seek(0, 2)
+        while end:
+            start = max(0, end - 4096)
+            journal.seek(start)
+            chunk = journal.read(end - start)
+            newline = chunk.rfind(b"\n")
+            if newline != -1:
+                end = start + newline + 1
+                break
+            end = start
+        # An interrupted write can leave a partial final line.
+        journal.truncate(end)
+        journal.write(encoded)
+
+
+def _journal_records(path: Path) -> Iterator[dict]:
+    if path.is_file():
+        with path.open("rb") as journal:
+            for line in journal:
+                if line.endswith(b"\n"):
+                    yield json.loads(line)
 
 def _validate_json(
         encoded: str,
@@ -430,7 +501,7 @@ class Experiment:
             (staged / "config.json").write_text(config_json, encoding="utf-8")
             (staged / "result.json").write_text(result_json, encoding="utf-8")
             if in_progress:
-                (staged / _IN_PROGRESS).touch()
+                (staged / _IN_PROGRESS).write_text(str(len(result_data["records"])), encoding="utf-8")
 
             if report is not None:
                 (staged / "report.html").write_text(report, encoding="utf-8")
@@ -453,24 +524,13 @@ class Experiment:
         return run_dir
 
     def update_benchmark(self, run_id: str, result: BenchmarkResult) -> None:
-        """Append new records to an in-progress run and save it atomically."""
+        """Validate new records and append them to the run's JSONL journal."""
         run_dir = self._active_benchmark_dir(run_id)
         if result.tables:
             raise ValueError("Provide tables when finishing the benchmark")
 
-        result_path = run_dir / "result.json"
-        saved_result = _read_payload(result_path)
-        saved_result["records"].extend(result.records)
-        result_data = _validate_payload(
-            saved_result,
-            _contract_schema(self.result_contract),
-            self.result_contract,
-            "result.json"
-        )
-        _replace_text(
-            result_path,
-            _encode_run_document(result_data, run_id)
-        )
+        encoded = _encode_records(result.records, _contract_schema(self.result_contract))
+        _append_records(run_dir / _RECORDS_JOURNAL, encoded)
 
     def finish_benchmark(self, run_id: str, *, tables: list[ResultTable] | None = None) -> Path:
         """Save final tables, publish the optional report, and complete the run."""
@@ -478,21 +538,22 @@ class Experiment:
         config = _read_payload(run_dir / "config.json")
         result_path = run_dir / "result.json"
         result = _read_payload(result_path)
+        marker = run_dir / _IN_PROGRESS
+        initial_count = marker.read_text(encoding="utf-8")
+        if not initial_count:
+            # Runs started before journaling already have their checkpoints in result.json.
+            initial_count = str(len(result["records"]))
+            _replace_text(marker, initial_count)
+        journal_path = run_dir / _RECORDS_JOURNAL
+        result["records"] = result["records"][:int(initial_count)]
+        result["records"].extend(_journal_records(journal_path))
 
         if tables is not None:
             result["tables"] = [asdict(table) for table in tables]
-            result = _validate_payload(
-                result,
-                _contract_schema(self.result_contract),
-                self.result_contract,
-                "result.json"
-            )
-
-        encoded = (
-            _encode_run_document(result, run_id)
-            if tables is not None
-            else None
+        result = _validate_payload(
+            result, _contract_schema(self.result_contract), self.result_contract, "result.json"
         )
+        encoded = _encode_run_document(result, run_id)
 
         if self.report_renderer is not None:
             _replace_text(
@@ -500,10 +561,9 @@ class Experiment:
                 self.report_renderer(config, result)
             )
 
-        if encoded is not None:
-            _replace_text(result_path, encoded)
-
-        (run_dir / _IN_PROGRESS).unlink()
+        _replace_text(result_path, encoded)
+        marker.unlink()
+        journal_path.unlink(missing_ok=True)
         return run_dir
 
     def write_report(self, *, metrics: Mapping[str, Callable[[dict], Any]]) -> Path:

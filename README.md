@@ -50,7 +50,7 @@ For a detailed run report, pass a `report_renderer` to `Experiment.create()` or 
 
 ## Checkpointing long runs
 
-Use `start_benchmark()` and `update_benchmark()` to save partial results as a benchmark runs. Pass only new records to each update. The framework validates the combined result and saves it atomically.
+Use `start_benchmark()` and `update_benchmark()` to save partial results as a benchmark runs. Pass only new records to each update. The framework validates each record against the contract's item schema and appends it to `records.jsonl` without rewriting previous records.
 
 ```python
 run_id = experiment.start_benchmark(config, initial_result=BenchmarkResult())
@@ -58,7 +58,15 @@ experiment.update_benchmark(run_id, BenchmarkResult(records=new_measurements))
 experiment.finish_benchmark(run_id, tables=summary_tables)
 ```
 
-Keep the run ID to resume writing checkpoints after an interruption. Provide any summary tables when calling `finish_benchmark()`. It generates the optional run report from the accumulated records and final tables, then makes the run eligible for the experiment summary. Use `add_benchmark()` when the result is already complete.
+Keep the run ID to resume writing checkpoints after an interruption. Provide any summary tables when calling `finish_benchmark()`. It merges the journal into `result.json`, validates the final result, and generates the optional run report. Once the run is complete, the journal is removed. Use `add_benchmark()` when the result is already complete.
+
+## Experiment artifacts
+
+Use `add_artifact_file()` to copy a completed log or another local file into the experiment's `artifacts/` directory. The method preserves the filename, returns the destination path, and raises `FileExistsError` if the name is already in use.
+
+```python
+artifact_path = experiment.add_artifact_file("gpu_log.csv")
+```
 
 ## Benchmark run structure
 
@@ -136,10 +144,13 @@ The experiment summary is written to `experiments/lora-sweep/report.html`. Use a
   contracts/
     config.json
     result.json
+  artifacts/                # When an artifact is added
+    gpu_log.csv
   benchmarks/
     <short_title>_<timestamp>/
       config.json
       result.json
+      records.jsonl         # After the first update, until the run is completed
       report.html           # When a renderer is supplied
   report.html               # After calling write_report()
 ```
