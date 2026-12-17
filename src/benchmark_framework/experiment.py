@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import UnionType
 from typing import Annotated, Any, Literal, TypeAliasType, Union, get_args, get_origin, get_type_hints
-from urllib.parse import unquote
 from uuid import uuid4
 
 from jsonschema import Draft202012Validator, ValidationError
@@ -66,46 +65,18 @@ def _encode_run_document(payload: dict, run_id: str) -> str:
     ) + "\n"
 
 
-def _resolve_local_schema(schema: dict, node: dict) -> dict:
-    visited = set()
-    while "$ref" in node:
-        reference = node["$ref"]
-        if not reference.startswith("#/") or reference in visited:
-            raise ValueError(f"Unsupported record schema reference: {reference}")
-
-        visited.add(reference)
-        node = schema
-        for part in unquote(reference[2:]).split("/"):
-            node = node[part.replace("~1", "/").replace("~0", "~")]
-    return node
-
-
-def _encode_records(records: list[dict[str, JsonValue]], schema: dict) -> bytes:
-    if not records:
-        return b""
-    root = _resolve_local_schema(schema, schema)
-    records_property = root.get("properties", {}).get("records")
-    if not isinstance(records_property, dict):
-        raise ValueError("The result contract must define a records array with an items schema")
-    records_schema = _resolve_local_schema(schema, records_property)
-    if "items" not in records_schema:
-        raise ValueError("The result contract must define a records array with an items schema")
-    validator = Draft202012Validator(schema).evolve(schema=records_schema["items"])
-    lines = []
+def _validated_records(
+    records: list[dict[str, JsonValue]], contract: type
+) -> Iterator[str]:
+    validator = Draft202012Validator(_contract_schema(contract))
     for index, record in enumerate(records):
+        name = f"result.json records[{index}]"
         try:
             encoded = json.dumps(record, ensure_ascii=False, allow_nan=False)
-            document = json.loads(encoded)
-            if not isinstance(document, dict):
-                raise ValueError("Expected a JSON object")
-            validator.validate(document)
-        except ValidationError as error:
-            field_path = error.json_path.removeprefix("$")
-            raise ValueError(f"Invalid records[{index}]{field_path}: {error.message}") from error
         except (TypeError, ValueError) as error:
-            raise ValueError(f"Invalid records[{index}]: {error}") from error
-        lines.append(encoded + "\n")
-    return "".join(lines).encode("utf-8")
+            raise ValueError(f"Invalid {name}: {error}") from error
+        _validate_json(encoded, validator, contract, name)
+        yield encoded + "\n"
 
 
 def _append_records(path: Path, encoded: bytes) -> None:
@@ -136,7 +107,7 @@ def _journal_records(path: Path) -> Iterator[dict]:
 
 def _validate_json(
         encoded: str,
-        schema: dict,
+        validator: Draft202012Validator,
         contract: type,
         filename: str
 ) -> dict:
@@ -145,7 +116,6 @@ def _validate_json(
         if not isinstance(document, dict):
             raise ValueError("Expected a JSON object")
 
-        validator = Draft202012Validator(schema)
         validator.validate(document)
 
         model_validate_json = getattr(contract, "model_validate_json", None)
@@ -153,8 +123,9 @@ def _validate_json(
             model_validate_json(encoded, strict=True)
 
     except ValidationError as error:
+        field_path = error.json_path.removeprefix("$")
         raise ValueError(
-            f"Invalid {filename} at {error.json_path}: {error.message}"
+            f"Invalid {filename}{field_path}: {error.message}"
         ) from error
 
     except (TypeError, ValueError) as error:
@@ -183,7 +154,7 @@ def _validate_payload(
     except (TypeError, ValueError) as error:
         raise ValueError(f"Invalid {filename}: {error}") from error
 
-    return _validate_json(encoded, schema, contract, filename)
+    return _validate_json(encoded, Draft202012Validator(schema), contract, filename)
 
 
 def _run_id(config: BenchmarkConfig) -> str:
@@ -264,8 +235,8 @@ class Experiment:
     title: str
     methodology: str
     timestamp: datetime
-    config_contract: type
-    result_contract: type
+    settings_contract: type
+    record_contract: type
     report_renderer: Callable[[dict, dict], str] | None
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -278,13 +249,15 @@ class Experiment:
         title: str,
         methodology: str,
         *,
-        config_contract: type,
-        result_contract: type,
+        settings_contract: type,
+        record_contract: type,
         report_renderer: Callable[[dict, dict], str] | None = None,
         timestamp: datetime | None = None,
     ) -> "Experiment":
         if folder_path == "":
             raise ValueError("The experiment folder path cannot be empty")
+        if not isinstance(title, str) or not isinstance(methodology, str):
+            raise ValueError("title and methodology must be strings")
         if timestamp is None:
             timestamp = datetime.now(timezone.utc)
         elif timestamp.utcoffset() is None:
@@ -294,8 +267,8 @@ class Experiment:
         object.__setattr__(experiment, "title", title)
         object.__setattr__(experiment, "methodology", methodology)
         object.__setattr__(experiment, "timestamp", timestamp.astimezone(timezone.utc))
-        object.__setattr__(experiment, "config_contract", config_contract)
-        object.__setattr__(experiment, "result_contract", result_contract)
+        object.__setattr__(experiment, "settings_contract", settings_contract)
+        object.__setattr__(experiment, "record_contract", record_contract)
         object.__setattr__(experiment, "report_renderer", report_renderer)
         return experiment
 
@@ -314,8 +287,8 @@ class Experiment:
         title: str,
         methodology: str,
         *,
-        config_contract: type,
-        result_contract: type,
+        settings_contract: type,
+        record_contract: type,
         report_renderer: Callable[[dict, dict], str] | None = None,
         timestamp: datetime | None = None,
     ) -> "Experiment":
@@ -324,8 +297,8 @@ class Experiment:
             folder_path,
             title,
             methodology,
-            config_contract=config_contract,
-            result_contract=result_contract,
+            settings_contract=settings_contract,
+            record_contract=record_contract,
             report_renderer=report_renderer,
             timestamp=timestamp,
         )
@@ -334,7 +307,7 @@ class Experiment:
 
     @staticmethod
     def _validate_experiment_folder(path: Path) -> None:
-        for relative_path in ("config.json", "contracts/config.json", "contracts/result.json"):
+        for relative_path in ("config.json", "contracts/settings.json", "contracts/record.json"):
             required_file = path / relative_path
             if not required_file.is_file():
                 raise FileNotFoundError(f"Experiment file is missing: {required_file}")
@@ -344,8 +317,8 @@ class Experiment:
         cls,
         folder_path: str | Path,
         *,
-        config_contract: type,
-        result_contract: type,
+        settings_contract: type,
+        record_contract: type,
         report_renderer: Callable[[dict, dict], str] | None = None,
     ) -> "Experiment":
         """Open a saved experiment with the supplied contract classes."""
@@ -366,15 +339,13 @@ class Experiment:
                 raise ValueError(f"Unsupported schema_version {version!r}")
 
             title, methodology = config["title"], config["methodology"]
-            if not isinstance(title, str) or not isinstance(methodology, str):
-                raise ValueError("title and methodology must be strings")
 
             experiment = cls._new(
                 path,
                 title,
                 methodology,
-                config_contract=config_contract,
-                result_contract=result_contract,
+                settings_contract=settings_contract,
+                record_contract=record_contract,
                 report_renderer=report_renderer,
                 timestamp=datetime.fromisoformat(config["timestamp"]),
             )
@@ -385,7 +356,7 @@ class Experiment:
             ) from error
 
         for filename, contract in (
-                ("config.json", config_contract), ("result.json", result_contract)
+                ("settings.json", settings_contract), ("record.json", record_contract)
         ):
             schema_path = path / "contracts" / filename
             try:
@@ -402,8 +373,8 @@ class Experiment:
 
     def _save(self) -> Path:
         documents = {
-            self.folder_path / "contracts" / "config.json": _contract_schema(self.config_contract),
-            self.folder_path / "contracts" / "result.json": _contract_schema(self.result_contract),
+            self.folder_path / "contracts" / "settings.json": _contract_schema(self.settings_contract),
+            self.folder_path / "contracts" / "record.json": _contract_schema(self.record_contract),
             self.folder_path / "config.json": {
                 "schema_version": SCHEMA_VERSION,
                 "title": self.title,
@@ -471,31 +442,25 @@ class Experiment:
 
         return path
 
-    def start_benchmark(
-            self,
-            config: BenchmarkConfig,
-            initial_result: BenchmarkResult
-    ) -> str:
-        """Save a valid initial result and return the ID for subsequent updates."""
-        if initial_result.tables:
-            raise ValueError("Provide tables when finishing the benchmark")
-
-        return self._publish_benchmark(
-            BenchmarkRun(config, initial_result),
-            in_progress=True
-        ).name
+    def start_benchmark(self, config: BenchmarkConfig) -> str:
+        """Save an empty initial result and return the ID for subsequent updates."""
+        return self._publish_benchmark(BenchmarkRun(config, BenchmarkResult()), in_progress=True).name
 
     def _publish_benchmark(self, run: BenchmarkRun, *, in_progress: bool) -> Path:
         self._validate_experiment_folder(self.folder_path)
 
         config = run.config
         run_id = _run_id(config)
-        config_schema = _contract_schema(self.config_contract)
-        result_schema = _contract_schema(self.result_contract)
         config_data = _validate_payload(
-            asdict(config), config_schema, self.config_contract, "config.json"
+            asdict(config), _contract_schema(BenchmarkConfig), BenchmarkConfig, "config.json"
         )
-        result_data = _validate_payload(asdict(run.result), result_schema, self.result_contract, "result.json")
+        _validate_json(
+            json.dumps(config_data["settings"], ensure_ascii=False, allow_nan=False),
+            Draft202012Validator(_contract_schema(self.settings_contract)),
+            self.settings_contract,
+            "config.json settings",
+        )
+        result_data = self._validate_result(asdict(run.result))
         config_json = _encode_run_document(config_data, run_id)
         result_json = _encode_run_document(result_data, run_id)
 
@@ -537,8 +502,16 @@ class Experiment:
     def update_benchmark(self, run_id: str, records: list[dict[str, JsonValue]]) -> None:
         """Validate new records and append them to the run's JSONL journal."""
         run_dir = self._active_benchmark_dir(run_id)
-        encoded = _encode_records(records, _contract_schema(self.result_contract))
+        encoded = "".join(_validated_records(records, self.record_contract)).encode("utf-8")
         _append_records(run_dir / _RECORDS_JOURNAL, encoded)
+
+    def _validate_result(self, result: dict) -> dict:
+        result = _validate_payload(
+            result, _contract_schema(BenchmarkResult), BenchmarkResult, "result.json"
+        )
+        for _ in _validated_records(result["records"], self.record_contract):
+            pass
+        return result
 
     def finish_benchmark(self, run_id: str, *, tables: list[ResultTable] | None = None) -> Path:
         """Save final tables, publish the optional report, and complete the run."""
@@ -558,9 +531,7 @@ class Experiment:
 
         if tables is not None:
             result["tables"] = [asdict(table) for table in tables]
-        result = _validate_payload(
-            result, _contract_schema(self.result_contract), self.result_contract, "result.json"
-        )
+        result = self._validate_result(result)
         encoded = _encode_run_document(result, run_id)
 
         if self.report_renderer is not None:

@@ -16,15 +16,28 @@ python -m venv .venv
 `Experiment.create()` saves experiment metadata and contract schemas. `add_benchmark()` validates and saves a run’s configuration and results. `write_report()` compares the runs in an experiment.
 
 ```python
+from dataclasses import dataclass
+
 from benchmark_framework.benchmark import BenchmarkConfig, BenchmarkResult, BenchmarkRun
 from benchmark_framework.experiment import Experiment
+
+
+@dataclass
+class LatencySettings:
+    batch_size: int
+
+
+@dataclass
+class LatencyMeasurement:
+    latency_ms: float
+
 
 experiment = Experiment.create(
     "experiments/latency",
     title="Latency comparison",
     methodology="Compare two batch sizes on the same workload.",
-    config_contract=BenchmarkConfig,
-    result_contract=BenchmarkResult,
+    settings_contract=LatencySettings,
+    record_contract=LatencyMeasurement,
 )
 
 for title, batch_size, latency_ms in [("baseline", 8, 20), ("candidate", 16, 15)]:
@@ -44,16 +57,18 @@ report_path = experiment.write_report(
 print(report_path)
 ```
 
-Contracts can be standard dataclasses or Pydantic v2 model classes. The framework adds `run_id` and `schema_version` to the saved run files after validation. Each metric function receives a run’s result data and returns its column value. The experiment summary also adds columns for `settings` fields that vary across runs.
+Contracts can be standard dataclasses or Pydantic v2 model classes. The settings contract applies to `BenchmarkConfig.settings`, and the record contract applies to each entry in `BenchmarkResult.records`. The framework adds `run_id` and `schema_version` to the saved run files after validation. Each metric function receives a run’s result data and returns its column value. The experiment summary also adds columns for `settings` fields that vary across runs.
+
+Experiment titles and methodologies must be strings. Loading an experiment requires `contracts/settings.json` and `contracts/record.json`. Older experiments with full-document contract files require manual migration before loading.
 
 For a detailed run report, pass a `report_renderer` to `Experiment.create()` or `Experiment.load()`. The function receives the validated configuration and result dictionaries and returns HTML. To add runs to an existing experiment, reopen it with `Experiment.load()` and supply its contract classes.
 
 ## Checkpointing long runs
 
-Use `start_benchmark()` and `update_benchmark()` to save partial results as a benchmark runs. Pass only new records to each update. The framework validates each record against the contract's item schema and appends it to `records.jsonl` without rewriting previous records.
+Use `start_benchmark()` and `update_benchmark()` to save partial results as a benchmark runs. The initial result has empty `records` and `tables` lists. Pass only new records to each update. The framework validates each record against the record contract and appends it to `records.jsonl` without rewriting previous records.
 
 ```python
-run_id = experiment.start_benchmark(config, initial_result=BenchmarkResult())
+run_id = experiment.start_benchmark(config)
 experiment.update_benchmark(run_id, records=new_measurements)
 experiment.finish_benchmark(run_id, tables=summary_tables)
 ```
@@ -148,8 +163,8 @@ The experiment summary is written to `experiments/lora-sweep/report.html`. Use a
 <experiment>/
   config.json
   contracts/
-    config.json
-    result.json
+    settings.json
+    record.json
   artifacts/                # When an artifact is added
     gpu_log.csv
   benchmarks/

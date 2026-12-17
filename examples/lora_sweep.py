@@ -1,7 +1,7 @@
 """Run a simulated LoRA rank and alpha sweep without training dependencies."""
 
 from argparse import ArgumentParser
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from itertools import product
 from pathlib import Path
 
@@ -30,19 +30,8 @@ class SweepSettings:
 
 
 @dataclass(frozen=True)
-class SweepConfigContract(BenchmarkConfig):
-    settings: SweepSettings = field(kw_only=True)
-
-
-@dataclass(frozen=True)
 class SweepMeasurement:
     eval_loss: float
-
-
-@dataclass
-class SweepResultContract:
-    tables: list[ResultTable]
-    records: list[SweepMeasurement]
 
 
 # Fixed fixture values exercise the pipeline without simulating model quality.
@@ -61,8 +50,8 @@ def run_sweep(output_dir: Path) -> Experiment:
         "Rank 8 ve 16 ile alpha 16 ve 32 değerlerinin tüm kombinasyonları "
         "aynı SFT ayarlarıyla kaydedilir. Eval loss değerleri sabit test "
         "verisidir. Eğitim veya değerlendirme çalıştırılmaz.",
-        config_contract=SweepConfigContract,
-        result_contract=SweepResultContract,
+        settings_contract=SweepSettings,
+        record_contract=SweepMeasurement,
     )
     sft = MockSFTConfig()
 
