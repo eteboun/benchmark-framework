@@ -9,8 +9,7 @@ from benchmark_framework.experiment import Experiment
 from examples.lora_sweep import (
     MockLoraConfig,
     MockSFTConfig,
-    SweepConfigContract,
-    SweepResultContract,
+    SweepMeasurement,
     SweepSettings,
     run_sweep,
 )
@@ -65,8 +64,8 @@ class LoraSweepTest(unittest.TestCase):
             self.folder,
             "LoRA sweep",
             "Compare rank and alpha.",
-            config_contract=SweepConfigContract,
-            result_contract=SweepResultContract,
+            settings_contract=SweepSettings,
+            record_contract=SweepMeasurement,
         )
 
         settings = SweepSettings(
@@ -94,8 +93,8 @@ class LoraSweepTest(unittest.TestCase):
                 self.folder,
                 "LoRA sweep",
                 "Compare rank and alpha.",
-                config_contract=SweepConfigContract,
-                result_contract=SweepResultContract,
+                settings_contract=SweepSettings,
+                record_contract=SweepMeasurement,
             )
         self.assertFalse(self.folder.exists())
 
@@ -104,31 +103,31 @@ class LoraSweepTest(unittest.TestCase):
             self.folder,
             "LoRA sweep",
             "Compare rank and alpha.",
-            config_contract=SweepConfigContract,
-            result_contract=SweepResultContract,
+            settings_contract=SweepSettings,
+            record_contract=SweepMeasurement,
         )
-        (self.folder / "contracts" / "result.json").unlink()
+        (self.folder / "contracts" / "record.json").unlink()
         run = BenchmarkRun(BenchmarkConfig("mock-sft-lora-sweep", "baseline"), BenchmarkResult())
         with self.assertRaisesRegex(
-                FileNotFoundError, r"result\.json"
+                FileNotFoundError, r"record\.json"
         ):
             experiment.add_benchmark(run)
 
         self.assertFalse(experiment.benchmarks_dir.exists())
 
-    def test_load_rejects_a_different_result_contract(self):
+    def test_load_rejects_a_different_record_contract(self):
         experiment = run_sweep(self.folder)
         restored = Experiment.load(
             self.folder,
-            config_contract=SweepConfigContract,
-            result_contract=SweepResultContract,
+            settings_contract=SweepSettings,
+            record_contract=SweepMeasurement,
         )
         self.assertEqual(restored, experiment)
         with self.assertRaisesRegex(ValueError, "does not match the saved schema"):
             Experiment.load(
                 self.folder,
-                config_contract=SweepConfigContract,
-                result_contract=BenchmarkResult,
+                settings_contract=SweepSettings,
+                record_contract=BenchmarkResult,
             )
 
     def test_checkpoints_are_saved_and_reported_after_finish(self):
@@ -141,13 +140,17 @@ class LoraSweepTest(unittest.TestCase):
             self.folder,
             "LoRA sweep",
             "Compare rank and alpha.",
-            config_contract=SweepConfigContract,
-            result_contract=SweepResultContract,
+            settings_contract=SweepSettings,
+            record_contract=SweepMeasurement,
             report_renderer=render,
         )
         settings = SweepSettings(sft=MockSFTConfig(), lora=MockLoraConfig(r=8, lora_alpha=16))
         config = BenchmarkConfig("mock-sft-lora-sweep", "checkpoint", settings=asdict(settings))
-        run_id = experiment.start_benchmark(config, BenchmarkResult())
+        invalid_config = BenchmarkConfig("mock-sft-lora-sweep", "invalid-settings")
+        with self.assertRaisesRegex(ValueError, r"config\.json settings"):
+            experiment.start_benchmark(invalid_config)
+        self.assertFalse(experiment.benchmarks_dir.exists())
+        run_id = experiment.start_benchmark(config)
         run_dir = experiment.benchmarks_dir / run_id
         result_path = run_dir / "result.json"
         initial = result_path.read_bytes()
