@@ -460,6 +460,17 @@ class Experiment:
 
         return destination
 
+    def get_artifact(self, name: str) -> Path:
+        """Return the path to a saved experiment artifact."""
+        if name in ("", ".", "..") or "/" in name or "\\" in name or Path(name).anchor:
+            raise ValueError(f"Expected an artifact filename: {name!r}")
+
+        path = self.folder_path / "artifacts" / name
+        if not path.is_file():
+            raise FileNotFoundError(f"Artifact not found: {path}")
+
+        return path
+
     def start_benchmark(
             self,
             config: BenchmarkConfig,

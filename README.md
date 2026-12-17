@@ -68,6 +68,12 @@ Use `add_artifact_file()` to copy a completed log or another local file into the
 artifact_path = experiment.add_artifact_file("gpu_log.csv")
 ```
 
+Use `get_artifact()` to look up a saved artifact by filename. It returns a `Path`, raises `FileNotFoundError` if the file is missing, and raises `ValueError` for names that include a directory or drive.
+
+```python
+gpu_log = experiment.get_artifact("gpu_log.csv")
+```
+
 ## Benchmark run structure
 
 The dataclass fields and defaults are shown below.
