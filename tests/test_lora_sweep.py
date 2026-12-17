@@ -152,16 +152,16 @@ class LoraSweepTest(unittest.TestCase):
         result_path = run_dir / "result.json"
         initial = result_path.read_bytes()
         with self.assertRaisesRegex(ValueError, "eval_loss"):
-            experiment.update_benchmark(run_id, BenchmarkResult(records=[{"eval_loss": "1.42"}]))
+            experiment.update_benchmark(run_id, [{"eval_loss": "1.42"}])
         self.assertEqual(result_path.read_bytes(), initial)
 
         with self.assertRaisesRegex(ValueError, "No measurements"):
             experiment.finish_benchmark(run_id)
-        experiment.update_benchmark(run_id, BenchmarkResult(records=[{"eval_loss": 1.42}]))
+        experiment.update_benchmark(run_id, records=[{"eval_loss": 1.42}])
         journal_path = run_dir / "records.jsonl"
         with journal_path.open("ab") as journal:
             journal.write(b'{"eval_loss":')
-        experiment.update_benchmark(run_id, BenchmarkResult(records=[{"eval_loss": 1.39}]))
+        experiment.update_benchmark(run_id, [{"eval_loss": 1.39}])
         checkpoint = [json.loads(line) for line in journal_path.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(checkpoint, [{"eval_loss": 1.42}, {"eval_loss": 1.39}])
         self.assertEqual(result_path.read_bytes(), initial)
@@ -171,8 +171,6 @@ class LoraSweepTest(unittest.TestCase):
             experiment.write_report(metrics=metrics)
 
         table = ResultTable("Summary", ["Best loss"], [[1.39]])
-        with self.assertRaisesRegex(ValueError, "when finishing"):
-            experiment.update_benchmark(run_id, BenchmarkResult(tables=[table]))
         self.assertEqual(experiment.finish_benchmark(run_id, tables=[table]), run_dir)
         final_result = json.loads(result_path.read_text(encoding="utf-8"))
         self.assertEqual(final_result["tables"], [asdict(table)])
@@ -182,7 +180,7 @@ class LoraSweepTest(unittest.TestCase):
         summary = experiment.write_report(metrics=metrics).read_text(encoding="utf-8")
         self.assertIn(f"benchmarks/{run_id}/report.html", summary)
         with self.assertRaisesRegex(ValueError, "already complete"):
-            experiment.update_benchmark(run_id, BenchmarkResult())
+            experiment.update_benchmark(run_id, [])
 
     def test_metric_error_preserves_existing_report(self):
         experiment = run_sweep(self.folder)

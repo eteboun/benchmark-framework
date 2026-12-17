@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from jsonschema import Draft202012Validator, ValidationError
 
-from .benchmark import SCHEMA_VERSION, BenchmarkConfig, BenchmarkResult, BenchmarkRun, ResultTable
+from .benchmark import SCHEMA_VERSION, BenchmarkConfig, BenchmarkResult, BenchmarkRun, JsonValue, ResultTable
 from .reporting import render_experiment_report
 
 _RUN_METADATA_FIELDS = ("schema_version", "run_id")
@@ -80,7 +80,7 @@ def _resolve_local_schema(schema: dict, node: dict) -> dict:
     return node
 
 
-def _encode_records(records: list, schema: dict) -> bytes:
+def _encode_records(records: list[dict[str, JsonValue]], schema: dict) -> bytes:
     if not records:
         return b""
     root = _resolve_local_schema(schema, schema)
@@ -534,13 +534,10 @@ class Experiment:
 
         return run_dir
 
-    def update_benchmark(self, run_id: str, result: BenchmarkResult) -> None:
+    def update_benchmark(self, run_id: str, records: list[dict[str, JsonValue]]) -> None:
         """Validate new records and append them to the run's JSONL journal."""
         run_dir = self._active_benchmark_dir(run_id)
-        if result.tables:
-            raise ValueError("Provide tables when finishing the benchmark")
-
-        encoded = _encode_records(result.records, _contract_schema(self.result_contract))
+        encoded = _encode_records(records, _contract_schema(self.result_contract))
         _append_records(run_dir / _RECORDS_JOURNAL, encoded)
 
     def finish_benchmark(self, run_id: str, *, tables: list[ResultTable] | None = None) -> Path:

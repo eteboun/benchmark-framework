@@ -54,7 +54,7 @@ Use `start_benchmark()` and `update_benchmark()` to save partial results as a be
 
 ```python
 run_id = experiment.start_benchmark(config, initial_result=BenchmarkResult())
-experiment.update_benchmark(run_id, BenchmarkResult(records=new_measurements))
+experiment.update_benchmark(run_id, records=new_measurements)
 experiment.finish_benchmark(run_id, tables=summary_tables)
 ```
 
